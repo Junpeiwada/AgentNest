@@ -4,8 +4,8 @@
 - 「## 変更履歴」セクションがあれば、その直後に「## 目次」を挿入する。
 - 「## 変更履歴」が無い場合は、「# タイトル」（最初の H1）の直後に挿入する。
 - すでに「## 目次」があれば、その内容を作り直す（再生成）。
-- 目次に含める見出しは `#`（H1の章）〜 `###`（H3）。ただし文書タイトル（最初に現れる H1）と
-  `####` 以下は対象外。インデントは「実際に含まれる最も浅いレベル」を基準にするため、
+- 目次に含める見出しは `#`（H1の章）〜 `####`（H4）。ただし文書タイトル（最初に現れる H1）と
+  `#####` 以下は対象外。インデントは「実際に含まれる最も浅いレベル」を基準にするため、
   章（H1）を持たず H2 始まりの文書はタイトル除外後 H2 がトップ＝従来と同じ出力になる。
 - 「## 変更履歴」「## 目次」自身は目次に含めない。
 - コードフェンス（``` で囲まれた範囲）内の行は見出しとみなさない。
@@ -14,9 +14,9 @@
 
 依存: 標準ライブラリのみ（venv 不要）。
 
-使い方:
-    python3 Tools/GenDocsToc/gen_toc.py Docs/仕様書/PIDW410-引上処理-フロント.md
-    python3 Tools/GenDocsToc/gen_toc.py Docs/仕様書/PIDW4*0-*.md   # 複数可
+使い方（引数のワイルドカードはシェルが展開しなくても本スクリプト側で展開する）:
+    python3 Tools/GenDocsToc/gen_toc.py docs/設計-命名規則.md
+    python3 Tools/GenDocsToc/gen_toc.py docs/設計-*.md   # 複数可
     python3 Tools/GenDocsToc/gen_toc.py --dry-run <files...>        # 書き込まず差分確認
 """
 from __future__ import annotations
@@ -24,12 +24,13 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from glob import glob
 from pathlib import Path
 
-# 目次に含める見出しレベル（# 章 〜 ### 小見出し）。
+# 目次に含める見出しレベル（# 章 〜 #### 小見出し）。
 # 文書タイトル（最初に現れる H1）は collect_headings 側で別途除外する。
 MIN_LEVEL = 1
-MAX_LEVEL = 3
+MAX_LEVEL = 4
 
 # 目次から除外する見出しテキスト
 EXCLUDE_HEADINGS = {"変更履歴", "目次"}
@@ -41,12 +42,17 @@ HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 def make_anchor(text: str) -> str:
     """GitHub(.com) 方式の見出しアンカーを生成する。
 
-    手順: 小文字化 → 空白をハイフン化 → 英数字/ハイフン/日本語(かな・カナ・漢字・長音)
-    以外を除去 → 中点「・」を除去。既存のバック仕様書の目次アンカーと一致することを検証済み。
+    手順: 小文字化 → 空白をハイフン化 → 英数字/アンダースコア/ハイフン/日本語(かな・カナ・
+    漢字・長音・繰り返し記号)以外を除去 → 中点「・」を除去。
+    アンダースコア「_」は GitHub の slugger が保持するので残す（除去すると `registry_local`
+    のような識別子を含む見出しのアンカーが本番とずれてリンク切れになる）。
+    繰り返し記号「々」(U+3005) など(〆〇)は Unicode 上「字」扱いで GitHub も保持するため残す
+    （CJK記号・句読点ブロックにあり漢字範囲(4E00-)から外れるので、明示しないと落ちてずれる）。
     """
     s = text.strip().lower().replace(" ", "-")
-    # 残す文字: 0-9 a-z - ひらがな(3040-309F) カタカナ(30A0-30FF) CJK統合漢字(4E00-9FFF)
-    s = re.sub(r"[^0-9a-z\-぀-ゟ゠-ヿ一-鿿]", "", s)
+    # 残す文字: 0-9 a-z _ - 々〆〇(CJK字扱い記号 3005-3007) ひらがな(3040-309F)
+    # カタカナ(30A0-30FF) CJK統合漢字(4E00-9FFF)
+    s = re.sub(r"[^0-9a-z_\-々〆〇぀-ゟ゠-ヿ一-鿿]", "", s)
     s = s.replace("・", "")  # 中点「・」を除去（カタカナ範囲に含まれるため最後に落とす）
     return s
 
@@ -238,20 +244,54 @@ def process_file(path: Path, dry_run: bool) -> bool:
     return True
 
 
+def expand_targets(patterns: list[str]) -> list[Path]:
+    """引数に残っているワイルドカードを展開する。
+
+    Unix のシェルは呼び出し時点で展開してくれるが、PowerShell / cmd は展開しない。
+    OS によって「1件も処理されないまま正常終了」になるのを防ぐため、パターンのまま
+    届いたものはここで展開する。展開済みのパスは素通し。
+    """
+    files: list[Path] = []
+    for pattern in patterns:
+        if not any(c in pattern for c in "*?["):
+            files.append(Path(pattern))
+            continue
+        matched = sorted(glob(pattern, recursive=True))
+        if not matched:
+            print(f"  [SKIP] {pattern}: 一致するファイルがありません", file=sys.stderr)
+        files.extend(Path(m) for m in matched)
+
+    # パターンが重なっても1ファイル1回だけ処理する（順序は維持）。glob の戻り値と
+    # 直接指定とで区切り文字が違いうるので、解決後のパスで同一判定する。
+    seen: set[Path] = set()
+    uniq: list[Path] = []
+    for p in files:
+        key = p.resolve()
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(p)
+    return uniq
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Markdown 仕様書に目次を生成・更新する")
-    ap.add_argument("files", nargs="+", help="対象 .md ファイル（複数可）")
+    ap = argparse.ArgumentParser(description="Markdown ドキュメントに目次を生成・更新する")
+    ap.add_argument("files", nargs="+", help="対象 .md ファイル（ワイルドカード可）")
     ap.add_argument("--dry-run", action="store_true", help="書き込まず結果のみ表示")
     args = ap.parse_args()
 
-    changed = False
-    for f in args.files:
-        p = Path(f)
+    targets = expand_targets(args.files)
+    processed = 0
+    for p in targets:
         if not p.exists():
-            print(f"  [SKIP] {f}: ファイルが存在しません", file=sys.stderr)
+            print(f"  [SKIP] {p}: ファイルが存在しません", file=sys.stderr)
             continue
-        if process_file(p, args.dry_run):
-            changed = True
+        process_file(p, args.dry_run)
+        processed += 1
+
+    if processed == 0:
+        print("対象ファイルが1件もありません。パスやパターンを確認してください。", file=sys.stderr)
+        return 1
     return 0
 
 
