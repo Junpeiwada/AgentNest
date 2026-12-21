@@ -1,5 +1,5 @@
 import { query, USAGE_LIMIT_ERROR_PREFIXES } from "@anthropic-ai/claude-agent-sdk";
-import type { Query, SDKMessage, SDKUserMessage, PermissionResult, ModelInfo, EffortLevel } from "@anthropic-ai/claude-agent-sdk";
+import type { Query, SDKMessage, SDKUserMessage, PermissionResult, ModelInfo, EffortLevel, CanUseTool, PermissionRuleValue, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import { randomUUID } from "crypto";
 import { appendFile, readdir, unlink, rename } from "fs/promises";
 import { join } from "path";
@@ -87,10 +87,119 @@ export async function prefetchModels(): Promise<void> {
   }
 }
 
+// --- スラッシュコマンド / スキルの一覧（入力欄の候補表示用） ---
+
+/** 候補表示に必要な項目だけに絞ったコマンド情報 */
+export interface CommandInfo {
+  name: string;
+  description: string;
+  argumentHint: string;
+  aliases: string[];
+}
+
+const COMMANDS_CACHE_TTL_MS = 5 * 60 * 1000;
+const COMMANDS_FETCH_TIMEOUT_MS = 30 * 1000;
+const commandsCache = new Map<string, { fetchedAt: number; commands: CommandInfo[] }>();
+// 同じリポジトリへの同時リクエストで CLI を何本も起動しないよう、取得中の Promise を共有する
+const commandsInFlight = new Map<string, Promise<CommandInfo[]>>();
+
+/** 何も送らず、signal が abort されるまで入力を開いたままにするプロンプト。 */
+async function* idlePrompt(signal: AbortSignal): AsyncIterable<SDKUserMessage> {
+  if (signal.aborted) return;
+  await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+}
+
+/**
+ * リポジトリで使えるスラッシュコマンド・スキルの一覧を返す（5分キャッシュ）。
+ * スキルはリポジトリごとに異なるため、cwd を対象リポジトリにして CLI を起動し、一覧だけ受け取って
+ * すぐ終了させる（プロンプトを送らないので推論は発生しない）。失敗時は例外を投げ、キャッシュしない。
+ */
+export async function getCommands(repoPath: string): Promise<CommandInfo[]> {
+  const cached = commandsCache.get(repoPath);
+  if (cached && Date.now() - cached.fetchedAt < COMMANDS_CACHE_TTL_MS) return cached.commands;
+  const running = commandsInFlight.get(repoPath);
+  if (running) return running;
+
+  const task = fetchCommands(repoPath).finally(() => commandsInFlight.delete(repoPath));
+  commandsInFlight.set(repoPath, task);
+  return task;
+}
+
+async function fetchCommands(repoPath: string): Promise<CommandInfo[]> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), COMMANDS_FETCH_TIMEOUT_MS);
+  try {
+    const probe = query({
+      prompt: idlePrompt(ac.signal),
+      options: {
+        cwd: repoPath,
+        abortController: ac,
+        permissionMode: "default",
+        systemPrompt: { type: "preset", preset: "claude_code" },
+        settingSources: ["user", "project", "local"],
+        ...(CLAUDE_CLI_PATH ? { pathToClaudeCodeExecutable: CLAUDE_CLI_PATH } : {}),
+      },
+    });
+    const list: SlashCommand[] = await probe.supportedCommands();
+    const commands = list.map((c) => ({
+      name: c.name,
+      description: c.description ?? "",
+      argumentHint: c.argumentHint ?? "",
+      aliases: c.aliases ?? [],
+    }));
+    commandsCache.set(repoPath, { fetchedAt: Date.now(), commands });
+    log("COMMANDS_FETCH", { repoPath, count: commands.length });
+    return commands;
+  } catch (err: any) {
+    log("COMMANDS_FETCH_ERROR", { repoPath, name: err?.name, message: err?.message });
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    ac.abort(); // サブプロセスを確実に終了させる
+  }
+}
+
 export interface PendingPermission {
   requestId: string;
   toolName: string;
   toolInput: Record<string, unknown>;
+  /**
+   * 「このセッション中は許可」を選んだときに許可される範囲（例 "Bash(npm test:*)"）。
+   * 空なら、その選択肢は出さない（1回ごとの確認が必要な操作）。
+   */
+  sessionRules: string[];
+}
+
+/** 権限ルールを Claude Code の表記（`Tool` / `Tool(内容)`）にする。 */
+function formatPermissionRule(rule: PermissionRuleValue): string {
+  return rule.ruleContent ? `${rule.toolName}(${rule.ruleContent})` : rule.toolName;
+}
+
+/**
+ * 「このセッション中は許可」で追加してよいルールを決める。
+ * - SDK が「継続的な許可を出してはいけない」と印を付けた要求では空を返す
+ * - SDK の提案のうち「許可ルールの追加」だけを使う（モード変更やディレクトリ追加は採用しない）
+ * - 内容の無い Bash ルールは全コマンドの許可になるため除く
+ * - 提案の無い MCP ツール（Claude in Chrome 等）は、そのツール単体の許可とする
+ */
+export function sessionRulesFor(
+  toolName: string,
+  options: Pick<Parameters<CanUseTool>[2], "suggestions" | "suppressAlwaysAllowRule" | "defaultToNo" | "autoModeUnchecked">
+): PermissionRuleValue[] {
+  if (options.suppressAlwaysAllowRule || options.defaultToNo || options.autoModeUnchecked) return [];
+  const rules = (options.suggestions ?? [])
+    .flatMap((s) => (s.type === "addRules" && s.behavior === "allow" ? s.rules : []))
+    .filter((r) => r.ruleContent || r.toolName !== "Bash");
+  if (rules.length > 0) return rules;
+  return toolName.startsWith("mcp__") ? [{ toolName }] : [];
+}
+
+/**
+ * セッション中の許可を、次のメッセージ（＝別プロセス）へ allowedTools として引き継げる表記にする。
+ * 内容に括弧やカンマを含むルールは CLI 側の区切りと紛れるため引き継がない（もう一度確認が出るだけ）。
+ */
+export function carryOverRules(rules: PermissionRuleValue[]): string[] {
+  return rules.filter((r) => !/[(),\\]/.test(r.ruleContent ?? "")).map(formatPermissionRule);
 }
 
 export interface QuestionOption {
@@ -165,7 +274,10 @@ export interface Session {
   lastActiveAt: number;
   // このセッションに属する canUseTool の Promise resolver。
   // セッションごとに分離することで、他セッションの requestId を誤って解決できないようにする。
-  permissionResolvers: Map<string, { resolve: (result: PermissionResult) => void; input: Record<string, unknown> }>;
+  permissionResolvers: Map<string, { resolve: (result: PermissionResult) => void; input: Record<string, unknown>; sessionRules: PermissionRuleValue[] }>;
+  // 「このセッション中は許可」で許可済みのルール。メッセージごとに CLI を起動し直すため、
+  // 同じ agentId を継続するときに引き継いで allowedTools に渡す。
+  allowedRules: Set<string>;
   questionResolvers: Map<string, { resolve: (result: PermissionResult) => void; questions: QuestionItem[] }>;
   // Reconnection support
   assistantMessage: AssistantMessageState;
@@ -524,15 +636,26 @@ export async function interruptSession(agentId: string): Promise<InterruptResult
   }
 }
 
-/** 指定 agentId のセッションに属する requestId のみ解決する。他セッションのものは解決できない。 */
-export function resolvePermission(agentId: string, requestId: string, approved: boolean): boolean {
+/**
+ * 指定 agentId のセッションに属する requestId のみ解決する。他セッションのものは解決できない。
+ * forSession=true なら、提示済みのルールをこのセッション中の許可として追加する。
+ */
+export function resolvePermission(agentId: string, requestId: string, approved: boolean, forSession = false): boolean {
   const session = sessions.get(agentId);
   if (!session) return false;
   const entry = session.permissionResolvers.get(requestId);
   if (!entry) return false;
 
   if (approved) {
-    entry.resolve({ behavior: "allow", updatedInput: entry.input });
+    const rules = forSession ? entry.sessionRules : [];
+    for (const rule of carryOverRules(rules)) session.allowedRules.add(rule);
+    entry.resolve({
+      behavior: "allow",
+      updatedInput: entry.input,
+      ...(rules.length > 0
+        ? { updatedPermissions: [{ type: "addRules" as const, rules, behavior: "allow" as const, destination: "session" as const }] }
+        : {}),
+    });
   } else {
     entry.resolve({ behavior: "deny", message: "User denied this action", interrupt: true });
   }
@@ -642,9 +765,9 @@ export async function interruptOwnedSession(clientId: string, agentId: string): 
 }
 
 /** clientId 照合つきの resolvePermission。所有者不一致・不存在は false（他人のrequestIdは解決できない）。 */
-export function resolveOwnedPermission(clientId: string, agentId: string, requestId: string, approved: boolean): boolean {
+export function resolveOwnedPermission(clientId: string, agentId: string, requestId: string, approved: boolean, forSession = false): boolean {
   if (!getOwnedSession(clientId, agentId)) return false;
-  return resolvePermission(agentId, requestId, approved);
+  return resolvePermission(agentId, requestId, approved, forSession);
 }
 
 /** clientId 照合つきの resolveQuestion。所有者不一致・不存在は false（他人のrequestIdは解決できない）。 */
@@ -713,6 +836,7 @@ export interface ModelOptions {
   // 一覧に無い未知値のときのみ undefined（CLI既定に委譲）。
   model?: string;
   effort?: EffortLevel; // model非対応・対応段階外のときは undefined
+  chrome?: boolean; // true なら Claude in Chrome（ブラウザ操作）のツールを使えるようにする
 }
 
 const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
@@ -801,10 +925,14 @@ export async function executeChat(
   // （3）以後 getOwnedSession(自分のclientId, その agentId) が通ってしまう
   // という認可バグになる（乗っ取り）。検証失敗時は新規発行にフォールバックせず、
   // 呼び出し元がエラーとして検知できるよう例外を投げる。
+  let allowedRules = new Set<string>();
   if (continueAgentId) {
-    if (!getOwnedSession(clientId, continueAgentId)) {
+    const previous = getOwnedSession(clientId, continueAgentId);
+    if (!previous) {
       throw new AgentNotFoundError(continueAgentId);
     }
+    // 「セッション中は許可」は同じリポジトリの会話を続けるときだけ引き継ぐ
+    if (previous.repoPath === repoPath) allowedRules = new Set(previous.allowedRules);
     abortSession(continueAgentId);
   }
   // 新規セッション作成のタイミングでGCを行う（setIntervalによるタイマーは増やさない）。
@@ -827,6 +955,7 @@ export async function executeChat(
     createdAt: now,
     lastActiveAt: now,
     permissionResolvers: new Map(),
+    allowedRules,
     questionResolvers: new Map(),
     assistantMessage: {
       role: "assistant",
@@ -1115,6 +1244,9 @@ async function runQuery(
       // 未知値は sanitize 段階で落ちて undefined になり、キーごと付けずCLI既定に委譲する。
       ...(modelOptions?.model ? { model: modelOptions.model } : {}),
       ...(modelOptions?.effort ? { effort: modelOptions.effort } : {}),
+      // Claude in Chrome は CLI の起動フラグでのみ有効になる
+      ...(modelOptions?.chrome ? { extraArgs: { chrome: null } } : {}),
+      ...(session.allowedRules.size > 0 ? { allowedTools: [...session.allowedRules] } : {}),
       includePartialMessages: true,
       permissionMode,
       systemPrompt: { type: "preset", preset: "claude_code" },
@@ -1125,7 +1257,8 @@ async function runQuery(
         log("STDERR", { agentId: session.agentId, data });
         stderrBuffer.push(data);
       },
-      canUseTool: async (toolName, input, { signal }) => {
+      canUseTool: async (toolName, input, options) => {
+        const { signal } = options;
         log("TOOL", { agentId: session.agentId, toolName, permissionMode, inputKeys: Object.keys(input) });
 
         // AskUserQuestion: 質問ダイアログを表示してユーザーの回答を待つ
@@ -1163,13 +1296,15 @@ async function runQuery(
 
         return new Promise<PermissionResult>((resolve) => {
           const requestId = randomUUID();
+          const sessionRules = sessionRulesFor(toolName, options);
           const permission: PendingPermission = {
             requestId,
             toolName,
             toolInput: input,
+            sessionRules: sessionRules.map(formatPermissionRule),
           };
           session.pendingPermission = permission;
-          session.permissionResolvers.set(requestId, { resolve, input });
+          session.permissionResolvers.set(requestId, { resolve, input, sessionRules });
           callbacks.onPermission(permission);
 
           signal.addEventListener("abort", () => {

@@ -39,6 +39,8 @@ export default function Chat({ repoId, onSessionIdChange, initialMessages, initi
     setSelectedEffort,
     permissionMode,
     setPermissionMode,
+    chromeEnabled,
+    setChromeEnabled,
   } = useChat(initialMessages, initialSessionId, repoId, initialAgentId);
 
   // AI応答待ち中はiPhoneのスリープを防止
@@ -91,6 +93,7 @@ export default function Chat({ repoId, onSessionIdChange, initialMessages, initi
       >
         <ActivityIndicator activity={activity} isLoading={isLoading} sessionState={sessionState} toolProgress={toolProgress} />
         <MessageInput
+          repoId={repoId}
           onSend={handleSend}
           onStop={handleStop}
           disabled={!repoId || !!pendingPermission || !!pendingQuestion}
@@ -103,6 +106,8 @@ export default function Chat({ repoId, onSessionIdChange, initialMessages, initi
           onSelectEffort={setSelectedEffort}
           permissionMode={permissionMode}
           onSelectMode={setPermissionMode}
+          chromeEnabled={chromeEnabled}
+          onChangeChrome={setChromeEnabled}
         />
       </Box>
 

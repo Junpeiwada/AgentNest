@@ -16,6 +16,7 @@ import sessionsRouter from "./routes/sessions.js";
 import filesRouter from "./routes/files.js";
 import gitRouter from "./routes/git.js";
 import modelsRouter from "./routes/models.js";
+import commandsRouter from "./routes/commands.js";
 import { prefetchModels, sanitizeId } from "./claude/executor.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -48,6 +49,7 @@ app.use(sessionsRouter);
 app.use(filesRouter);
 app.use(gitRouter);
 app.use(modelsRouter);
+app.use(commandsRouter);
 
 // Serve frontend static files in production
 // バンドル版（dist-server/frontend/dist/）と開発版（../frontend/dist/）の両方に対応

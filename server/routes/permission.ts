@@ -19,7 +19,8 @@ router.post("/api/permission", (req, res) => {
     return;
   }
 
-  const { requestId, approved, answers, annotations } = req.body;
+  // scope: "session" なら、提示済みの範囲をこのセッション中は確認なしで許可する
+  const { requestId, approved, answers, annotations, scope } = req.body;
 
   if (!requestId) {
     res.status(400).json({ error: "requestId is required" });
@@ -53,7 +54,7 @@ router.post("/api/permission", (req, res) => {
     return;
   }
 
-  const resolved = resolveOwnedPermission(clientId, agentId, requestId, approved);
+  const resolved = resolveOwnedPermission(clientId, agentId, requestId, approved, scope === "session");
   if (!resolved) {
     res.status(404).json({ error: "No pending permission with this requestId" });
     return;

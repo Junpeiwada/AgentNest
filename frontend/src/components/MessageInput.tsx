@@ -1,4 +1,4 @@
-import { memo, useState, useRef, useCallback, useEffect } from "react";
+import { memo, useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { Box, IconButton, InputBase, Typography } from "@mui/material";
 import ArrowUpwardRoundedIcon from "@mui/icons-material/ArrowUpwardRounded";
 import StopRoundedIcon from "@mui/icons-material/StopRounded";
@@ -9,6 +9,9 @@ import KeyboardArrowUpRoundedIcon from "@mui/icons-material/KeyboardArrowUpRound
 import type { ImageAttachment } from "../hooks/useChat";
 import SettingsPanel from "./SettingsPanel";
 import ModeSelector from "./ModeSelector";
+import SlashCommandMenu from "./SlashCommandMenu";
+import { useSlashCommands } from "../hooks/useSlashCommands";
+import { canonicalizeCommand, filterCommands, slashQuery } from "../lib/slashCommands";
 import {
   buildToggleBarLabel,
   type EffortLevel,
@@ -17,6 +20,7 @@ import {
 import type { PermissionMode } from "../lib/permissionMode";
 
 interface Props {
+  repoId: string;
   onSend: (message: string, images?: ImageAttachment[]) => void;
   onStop: () => void;
   disabled: boolean;
@@ -27,10 +31,13 @@ interface Props {
   selectedModel: string;
   selectedEffort: EffortLevel | null;
   onSelectModel: (value: string) => void;
-  onSelectEffort: (effort: EffortLevel) => void;
+  onSelectEffort: (effort: EffortLevel | null) => void;
   // 実行モード（permissionMode）選択
   permissionMode: PermissionMode;
   onSelectMode: (mode: PermissionMode) => void;
+  // Claude in Chrome
+  chromeEnabled: boolean;
+  onChangeChrome: (enabled: boolean) => void;
 }
 
 const ACCEPTED_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -54,6 +61,7 @@ function parseDataUrl(dataUrl: string): { data: string; mediaType: string } {
 const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
 function MessageInput({
+  repoId,
   onSend,
   onStop,
   disabled,
@@ -66,6 +74,8 @@ function MessageInput({
   onSelectEffort,
   permissionMode,
   onSelectMode,
+  chromeEnabled,
+  onChangeChrome,
 }: Props) {
   const [text, setText] = useState("");
   const [images, setImages] = useState<ImageAttachment[]>([]);
@@ -79,6 +89,30 @@ function MessageInput({
     selectedModel,
     selectedEffort
   );
+
+  // スラッシュコマンド / スキルの候補。先頭の "/" から空白までを打っている間だけ出す
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [menuDismissed, setMenuDismissed] = useState(false);
+  const { commands, status: commandsStatus } = useSlashCommands(repoId, text.startsWith("/"));
+  const query = slashQuery(text);
+  const candidates = useMemo(
+    () => (query === null ? [] : filterCommands(commands, query)),
+    [commands, query]
+  );
+  const menuOpen =
+    query !== null && isInputFocused && !menuDismissed &&
+    (candidates.length > 0 || commandsStatus !== "ready");
+
+  const changeText = (next: string) => {
+    setText(next);
+    setActiveIndex(0);
+    setMenuDismissed(false);
+  };
+
+  const selectCommand = (name: string) => {
+    changeText(`/${name} `);
+    inputRef.current?.focus();
+  };
 
   // チャットタブが表示されたときにテキストボックスにフォーカス
   useEffect(() => {
@@ -137,10 +171,10 @@ function MessageInput({
   };
 
   const handleSend = () => {
-    const trimmed = text.trim();
+    const trimmed = canonicalizeCommand(text.trim(), commands);
     if (!trimmed && images.length === 0) return;
     onSend(trimmed || "(画像を送信)", images.length > 0 ? images : undefined);
-    setText("");
+    changeText("");
     setImages([]);
   };
 
@@ -175,6 +209,8 @@ function MessageInput({
           selectedEffort={selectedEffort}
           onSelectModel={onSelectModel}
           onSelectEffort={onSelectEffort}
+          chromeEnabled={chromeEnabled}
+          onChangeChrome={onChangeChrome}
         />
       )}
 
@@ -215,7 +251,7 @@ function MessageInput({
               whiteSpace: "nowrap",
             }}
           >
-            {toggleBarLabel}
+            {toggleBarLabel}{chromeEnabled ? " · Chrome" : ""}
           </Typography>
           <KeyboardArrowUpRoundedIcon
             sx={{
@@ -290,6 +326,7 @@ function MessageInput({
       {/* Input row */}
       <Box
         sx={(theme) => ({
+          position: "relative",
           display: "flex",
           alignItems: "flex-end",
           gap: 0.75,
@@ -306,6 +343,15 @@ function MessageInput({
           },
         })}
       >
+        {menuOpen && (
+          <SlashCommandMenu
+            commands={candidates}
+            status={commandsStatus}
+            activeIndex={activeIndex}
+            onSelect={selectCommand}
+          />
+        )}
+
         {/* Image attach button */}
         <IconButton
           size="small"
@@ -338,8 +384,30 @@ function MessageInput({
           fullWidth
           placeholder={disabled && !isLoading ? "リポジトリを選択してください" : "Message AgentNest..."}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => changeText(e.target.value)}
           onKeyDown={(e) => {
+            // 候補表示中のキーは、停止（Esc）や改行（Enter）より候補の操作を優先する
+            if (menuOpen && !e.nativeEvent.isComposing) {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setMenuDismissed(true);
+                return;
+              }
+              if (candidates.length > 0) {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  const step = e.key === "ArrowDown" ? 1 : -1;
+                  setActiveIndex((i) => (i + step + candidates.length) % candidates.length);
+                  return;
+                }
+                const plainEnter = e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.shiftKey;
+                if (plainEnter || (e.key === "Tab" && !e.shiftKey)) {
+                  e.preventDefault();
+                  selectCommand((candidates[activeIndex] ?? candidates[0]).name);
+                  return;
+                }
+              }
+            }
             if (e.key === "Escape" && isLoading) {
               onStop();
               return;

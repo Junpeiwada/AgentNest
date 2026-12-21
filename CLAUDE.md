@@ -118,7 +118,7 @@ AgentNest/
 │   ├── claude/
 │   │   ├── executor.ts        # 中核。SDK query()ラッパー、SSE送信、セッション管理、権限フロー
 │   │   └── commandExpander.ts # .claude/commands/ スラッシュコマンド展開
-│   └── routes/       # chat, repos, sessions, files, permission, reconnect, status, agents, git, models
+│   └── routes/       # chat, repos, sessions, files, permission, reconnect, status, agents, git, models, commands
 │                      #   connectionId.ts はX-Client-Id/X-Agent-Idヘッダ取り出しの共通ヘルパー
 ├── frontend/         # React SPA
 │   └── src/

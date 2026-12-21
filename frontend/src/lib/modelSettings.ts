@@ -20,6 +20,8 @@ export interface ModelInfo {
   supportsAdaptiveThinking?: boolean;
   supportsFastMode?: boolean;
   supportsAutoMode?: boolean;
+  /** 主要な一覧に載せない旧モデル等の印（SDK 0.3.353 の実データで確認。型定義には無い） */
+  overflow?: boolean;
 }
 
 // SDKが返す既定モデルの value。初期選択にも使う。
@@ -85,8 +87,9 @@ export function supportsEffortFor(model: ModelInfo | null): boolean {
 
 /**
  * 選択モデルに対して effort を正規化する。
+ * - 未選択（null）→ null のまま。送信時に effort を付けず、モデルの既定に任せる
  * - effort 非対応（supportsEffortFor が false）→ null
- * - 対応段階に含まれない値 → 先頭の対応段階
+ * - 対応段階に含まれない値 → null（モデルの既定に任せる）
  * モデル切替時と起動時の復元直後の両方で同じロジックを通す。
  */
 export function normalizeEffort(
@@ -95,8 +98,7 @@ export function normalizeEffort(
 ): EffortLevel | null {
   if (!supportsEffortFor(model)) return null;
   const levels = model!.supportedEffortLevels ?? [];
-  if (effort && levels.includes(effort)) return effort;
-  return levels[0] ?? null;
+  return effort && levels.includes(effort) ? effort : null;
 }
 
 /**

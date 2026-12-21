@@ -9,12 +9,14 @@
   - [利用環境](#利用環境)
 - [画面構成](#画面構成)
   - [UI 要件](#ui-要件)
+  - [スラッシュコマンドの候補](#スラッシュコマンドの候補)
 - [運用制約](#運用制約)
   - [マルチセッション制](#マルチセッション制)
 - [バックエンド API](#バックエンド-api)
   - [共通: `X-Client-Id` / `X-Agent-Id` ヘッダ](#共通-x-client-id--x-agent-id-ヘッダ)
   - [`POST /api/chat`](#post-apichat)
   - [`POST /api/permission`](#post-apipermission)
+  - [`GET /api/commands/:repoId`](#get-apicommandsrepoid)
   - [`GET /api/repos`](#get-apirepos)
   - [`GET /api/status`](#get-apistatus)
   - [`GET /api/reconnect`](#get-apireconnect)
@@ -67,6 +69,12 @@ VSCode を使えないユーザーでも、ブラウザのチャット UI から
 - **権限承認 UI**: Claude Code がツール使用（ファイル書き込み、コマンド実行等）の許可を求めた場合、ブラウザ上に承認/拒否のプロンプトを表示する
 
 ---
+
+### スラッシュコマンドの候補
+
+- 入力の先頭で `/` を打つと、入力欄の上に候補を出す。続けて打つと、名前の前方一致・部分一致・説明文の順に絞り込む（大文字小文字は区別しない）
+- ↑↓ で選び、Enter / Tab（タップ・クリックも可）で入力欄に入る。Esc で閉じる
+- `/Enako-Update` のように大文字小文字だけが違う名前は、送信時に正式な名前へ直す
 
 ## 運用制約
 
@@ -156,6 +164,23 @@ data: {"type": "done", "sessionId": "abc-123"}
 ```
 
 AskUserQuestion への回答の場合は `approved` の代わりに `answers`（と任意で `annotations`）を送る。
+
+許可のときに `"scope": "session"` を付けると、同じ範囲の操作をこのセッション中は確認なしで許可する。
+
+- 許可される範囲は `permission` イベントの `sessionRules`（例 `["Bash(npm test *)"]`）で事前に示す。空なら、この選択肢は出さない
+- 範囲は SDK の提案に従う。提案の無い MCP ツールは、そのツール単体の許可とする
+- 同じ `agentId` を継続する間だけ引き継ぐ。新しい会話・履歴からの再開・サーバ再起動では消える
+
+### `GET /api/commands/:repoId`
+
+リポジトリで使えるスラッシュコマンド・スキルの一覧を返す。入力欄で `/` を打ったときの候補表示に使う。
+
+```json
+{ "commands": [{ "name": "commit", "description": "...", "argumentHint": "", "aliases": [] }] }
+```
+
+対象フォルダで CLI を起動して取得する（推論はしない）。リポジトリごとに5分キャッシュする。
+`BASE_PROJECT_DIR` 直下に無いリポジトリは `404`、取得に失敗したら `503`。
 
 ### `GET /api/repos`
 

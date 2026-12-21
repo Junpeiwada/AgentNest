@@ -1,17 +1,19 @@
-import { Box, Typography, IconButton } from "@mui/material";
+import { Box, ButtonBase, Typography, IconButton } from "@mui/material";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import type { PendingPermission } from "../hooks/useChat";
 
 interface Props {
   permission: PendingPermission;
-  onRespond: (requestId: string, approved: boolean) => void;
+  onRespond: (requestId: string, approved: boolean, forSession?: boolean) => void;
 }
 
 export default function PermissionDialog({ permission, onRespond }: Props) {
   const inputSummary = Object.entries(permission.toolInput)
     .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
     .join("\n");
+
+  const sessionRules = permission.sessionRules ?? [];
 
   return (
     <>
@@ -160,6 +162,42 @@ export default function PermissionDialog({ permission, onRespond }: Props) {
             <span>Allow</span>
           </IconButton>
         </Box>
+
+        {/* 同じ操作を続けて行うとき用。何が許可されるかを必ず見せる */}
+        {sessionRules.length > 0 && (
+          <Box sx={{ px: 2.5, pb: 2 }}>
+            <ButtonBase
+              onClick={() => onRespond(permission.requestId, true, true)}
+              sx={(theme) => ({
+                width: "100%",
+                minHeight: 44,
+                px: 1.5,
+                py: 1,
+                flexDirection: "column",
+                borderRadius: "var(--radius-sm)",
+                border: `1px solid ${theme.palette.border}`,
+                color: theme.palette.text.primary,
+                "&:hover": { bgcolor: theme.palette.bgSecondary },
+              })}
+            >
+              <Typography sx={{ fontSize: "13px", fontWeight: 500 }}>
+                このセッション中は許可
+              </Typography>
+              <Typography
+                sx={(theme) => ({
+                  fontFamily: "var(--font-mono)",
+                  fontSize: "11px",
+                  color: theme.palette.text.secondary,
+                  wordBreak: "break-all",
+                  maxHeight: 64,
+                  overflowY: "auto",
+                })}
+              >
+                {sessionRules.join("、")}
+              </Typography>
+            </ButtonBase>
+          </Box>
+        )}
       </Box>
     </>
   );

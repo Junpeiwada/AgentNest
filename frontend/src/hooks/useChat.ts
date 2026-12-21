@@ -14,6 +14,7 @@ import {
   normalizePermissionMode,
   type PermissionMode,
 } from "../lib/permissionMode";
+import { chromeStorageKey } from "../lib/chromeSetting";
 import { useClientId } from "./useClientId";
 
 export interface StructuredPatchHunk {
@@ -56,6 +57,8 @@ export interface PendingPermission {
   requestId: string;
   toolName: string;
   toolInput: Record<string, unknown>;
+  /** 「このセッション中は許可」で許可される範囲。空・未指定ならその選択肢を出さない */
+  sessionRules?: string[];
 }
 
 export interface QuestionOption {
@@ -203,6 +206,19 @@ export function useChat(
   const [permissionMode, setPermissionModeState] = useState<PermissionMode>(
     () => normalizePermissionMode(localStorage.getItem(LS_PERMISSION_MODE_KEY))
   );
+  // Claude in Chrome（ブラウザ操作）を使うか。使うリポジトリだけツールを増やすためリポジトリ単位で保存する。
+  // リポジトリが変わると Chat ごと再マウントされるので、初期値の読み込みだけで足りる。
+  const [chromeEnabled, setChromeEnabledState] = useState<boolean>(
+    () => !!repoId && localStorage.getItem(chromeStorageKey(repoId)) === "1"
+  );
+  const chromeEnabledRef = useRef(chromeEnabled);
+  useEffect(() => { chromeEnabledRef.current = chromeEnabled; }, [chromeEnabled]);
+  const setChromeEnabled = useCallback((enabled: boolean) => {
+    setChromeEnabledState(enabled);
+    if (!repoId) return;
+    if (enabled) localStorage.setItem(chromeStorageKey(repoId), "1");
+    else localStorage.removeItem(chromeStorageKey(repoId));
+  }, [repoId]);
   // 最新値を sendMessage / setSelectedModel から参照するための ref
   const selectedModelRef = useRef(selectedModel);
   const selectedEffortRef = useRef(selectedEffort);
@@ -275,10 +291,11 @@ export function useChat(
     });
   }, []);
 
-  // effort選択（永続化）
-  const setSelectedEffort = useCallback((effort: EffortLevel) => {
+  // effort選択（永続化）。null は「自動」＝モデルの既定に任せる
+  const setSelectedEffort = useCallback((effort: EffortLevel | null) => {
     setSelectedEffortState(effort);
-    localStorage.setItem(LS_EFFORT_KEY, effort);
+    if (effort) localStorage.setItem(LS_EFFORT_KEY, effort);
+    else localStorage.removeItem(LS_EFFORT_KEY);
   }, []);
 
   // 実行モード選択（永続化）
@@ -370,6 +387,7 @@ export function useChat(
           requestId: data.requestId,
           toolName: data.toolName,
           toolInput: data.toolInput,
+          sessionRules: data.sessionRules,
         });
       } else if (data.type === "question") {
         console.log("[QUESTION_RECEIVED]", data.requestId);
@@ -744,7 +762,7 @@ export function useChat(
         const res = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Client-Id": clientId },
-          body: JSON.stringify({ message, repoId, sessionId: requestSessionId, agentId: continueAgentId, permissionMode: apiPermissionMode, images: apiImages, model: apiModel, effort: apiEffort }),
+          body: JSON.stringify({ message, repoId, sessionId: requestSessionId, agentId: continueAgentId, permissionMode: apiPermissionMode, images: apiImages, model: apiModel, effort: apiEffort, chrome: chromeEnabledRef.current || undefined }),
           signal: controller.signal,
         });
 
@@ -814,14 +832,14 @@ export function useChat(
   );
 
   const respondPermission = useCallback(
-    async (requestId: string, approved: boolean) => {
+    async (requestId: string, approved: boolean, forSession = false) => {
       setPendingPermission(null);
       const agentIdToUse = agentIdRef.current;
       if (!agentIdToUse) return; // 継続対象のAgentが無ければ送りようがない（通常発生しない）
       await fetch("/api/permission", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Client-Id": clientId, "X-Agent-Id": agentIdToUse },
-        body: JSON.stringify({ requestId, approved }),
+        body: JSON.stringify({ requestId, approved, scope: forSession ? "session" : undefined }),
       });
     },
     [clientId]
@@ -921,5 +939,8 @@ export function useChat(
     // 実行モード（permissionMode）選択
     permissionMode,
     setPermissionMode,
+    // Claude in Chrome
+    chromeEnabled,
+    setChromeEnabled,
   };
 }

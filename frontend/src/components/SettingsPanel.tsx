@@ -1,4 +1,5 @@
-import { Box, Typography } from "@mui/material";
+import { useState } from "react";
+import { Box, ButtonBase, Switch, Typography } from "@mui/material";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import {
   DEFAULT_MODEL_VALUE,
@@ -14,7 +15,9 @@ interface Props {
   selectedModel: string; // ModelInfo.value（SDKの "default" を含む）
   selectedEffort: EffortLevel | null;
   onSelectModel: (value: string) => void;
-  onSelectEffort: (effort: EffortLevel) => void;
+  onSelectEffort: (effort: EffortLevel | null) => void;
+  chromeEnabled: boolean;
+  onChangeChrome: (enabled: boolean) => void;
 }
 
 const EFFORT_ORDER: EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
@@ -25,8 +28,15 @@ export default function SettingsPanel({
   selectedEffort,
   onSelectModel,
   onSelectEffort,
+  chromeEnabled,
+  onChangeChrome,
 }: Props) {
+  const [showOverflow, setShowOverflow] = useState(false);
   const activeModel = models.find((m) => m.value === selectedModel) ?? null;
+
+  // 旧モデル等は畳んでおく。選択中のものだけは常に見せる
+  const visibleModels = models.filter((m) => showOverflow || !m.overflow || m.value === selectedModel);
+  const hiddenCount = models.length - visibleModels.length;
 
   // 「おまかせ」が実際に解決されるモデル名。取得できない場合（古いSDK/CLI）は併記しない
   const defaultResolvedLabel = resolveDefaultModelLabel(models);
@@ -61,7 +71,7 @@ export default function SettingsPanel({
         <SectionLabel>モデル / Model</SectionLabel>
         <Box sx={{ display: "flex", flexDirection: "column", gap: 0.5, mt: 0.75 }}>
           {/* SDK由来の一覧（先頭の "default" がおまかせ相当）をそのまま表示 */}
-          {models.map((m) => (
+          {visibleModels.map((m) => (
             <ModelRow
               key={m.value}
               displayName={m.displayName}
@@ -74,6 +84,20 @@ export default function SettingsPanel({
               onClick={() => onSelectModel(m.value)}
             />
           ))}
+          {(hiddenCount > 0 || showOverflow) && (
+            <ButtonBase
+              onClick={() => setShowOverflow((v) => !v)}
+              sx={(theme) => ({
+                minHeight: 44,
+                borderRadius: "var(--radius-sm)",
+                fontSize: "13px",
+                color: theme.palette.text.secondary,
+                "&:hover": { bgcolor: theme.palette.bgSecondary },
+              })}
+            >
+              {showOverflow ? "その他のモデルを隠す" : `その他のモデルを表示（${hiddenCount}）`}
+            </ButtonBase>
+          )}
         </Box>
       </Box>
 
@@ -98,12 +122,12 @@ export default function SettingsPanel({
                 minWidth: "100%",
               })}
             >
-              {effortLevels.map((level, i) => {
+              {[null, ...effortLevels].map((level, i) => {
                 const selected = selectedEffort === level;
-                const label = EFFORT_LABELS[level];
+                const label = level ? EFFORT_LABELS[level] : { ja: "自動", en: "auto" };
                 return (
                   <Box
-                    key={level}
+                    key={level ?? "auto"}
                     component="button"
                     onClick={() => onSelectEffort(level)}
                     sx={(theme) => ({
@@ -147,6 +171,27 @@ export default function SettingsPanel({
           </Box>
         </Box>
       )}
+
+      {/* Claude in Chrome: リポジトリごとのオン/オフ */}
+      <Box>
+        <SectionLabel>ブラウザ操作 / Claude in Chrome</SectionLabel>
+        <Box
+          component="label"
+          sx={{ display: "flex", alignItems: "center", gap: 1, minHeight: 44, cursor: "pointer" }}
+        >
+          <Typography
+            sx={(theme) => ({ flex: 1, fontSize: "12px", color: theme.palette.text.secondary })}
+          >
+            AgentNest が動いている Mac の Chrome を操作します。このリポジトリだけの設定で、次の送信から有効です。
+          </Typography>
+          <Switch
+            size="small"
+            checked={chromeEnabled}
+            onChange={(e) => onChangeChrome(e.target.checked)}
+            slotProps={{ input: { "aria-label": "Claude in Chrome を使う" } }}
+          />
+        </Box>
+      </Box>
     </Box>
   );
 }

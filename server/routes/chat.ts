@@ -52,7 +52,7 @@ export function createChatRouter(
       return;
     }
 
-    const { message, repoId, sessionId, permissionMode, images, model, effort, agentId } = req.body;
+    const { message, repoId, sessionId, permissionMode, images, model, effort, chrome, agentId } = req.body;
 
     if (!message || !repoId) {
       res.status(400).json({ error: "message and repoId are required" });
@@ -77,7 +77,10 @@ export function createChatRouter(
     }
 
     // 外部入力の model/effort/permissionMode はサーバ側で検証・正規化（信頼境界）
-    const modelOptions = sanitizeModelOptions({ model, effort });
+    const modelOptions = {
+      ...sanitizeModelOptions({ model, effort }),
+      ...(chrome === true ? { chrome: true } : {}),
+    };
     const safePermissionMode = sanitizePermissionMode(permissionMode);
 
     const repoPath = `${BASE_DIR}/${repoId}`;
@@ -150,6 +153,7 @@ export function createChatRouter(
           toolName: permission.toolName,
           toolInput: permission.toolInput,
           requestId: permission.requestId,
+          sessionRules: permission.sessionRules,
         }, true);
       },
       onQuestion: (q) => {
