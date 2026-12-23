@@ -15,7 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 `Docs/` の各Markdownの見出しを変更したら、[Tools/GenDocsToc/gen_toc.py](Tools/GenDocsToc/gen_toc.py) で目次を再生成する（冪等）:
 
 ```bash
-Tools/.venv/bin/python Tools/GenDocsToc/gen_toc.py Docs/*.md
+python3 Tools/GenDocsToc/gen_toc.py Docs/*.md
 ```
 
 ## 重大なルール
